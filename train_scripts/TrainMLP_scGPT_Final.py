@@ -24,7 +24,6 @@ from sklearn.metrics import r2_score
 
 # -----------------------------
 DATA_DIR = Path("/dtu/blackhole/19/221977/train_val_split_data/")
-PT_PATH = DATA_DIR / "preprocessed_train_val_3000hvg.pt"
 GENE_PATH = DATA_DIR / "scGPT_train_val_embeddings.h5ad"
 ISOFORM_PATH = DATA_DIR / "sc_processed_transcripts_train_val_set.h5ad"
 

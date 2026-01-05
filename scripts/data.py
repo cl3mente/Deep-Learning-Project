@@ -15,8 +15,8 @@ from sklearn.decomposition import PCA
 
 class GenesDataset(torch.utils.data.Dataset):
     """
-    Minimal dataset wrapper for gene expression inputs and isoform targets.
-    Used by VAE/MLP pipelines that expect paired tensors.
+    requires genes_X and isoforms_Y to be torch Tensors, or a compatible array
+    Sparse arrays dont work with this (.h5ad)
     """
 
     def __init__(self, genes_X, isoforms_Y):
@@ -36,7 +36,6 @@ class GenesDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, idx):
         return self.genes_X[idx], self.isoforms_Y[idx]
-
 
 def select_sample_indices(n_obs: int, max_samples: int | None, seed: int) -> np.ndarray:
     if max_samples is None or max_samples >= n_obs:

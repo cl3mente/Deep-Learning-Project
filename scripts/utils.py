@@ -20,10 +20,28 @@ def get_device() -> torch.device:
 
 
 def pearson_corr(x: torch.Tensor, y: torch.Tensor) -> torch.Tensor:
-    vx = x - x.mean()
-    vy = y - y.mean()
-    return (vx * vy).sum() / (torch.sqrt((vx ** 2).sum()) * torch.sqrt((vy ** 2).sum()) + 1e-8)
-
+    """
+    Compute mean Pearson correlation across samples (per-row correlation).
+    x, y: shape [batch, features]
+    """
+    if x.dim() == 1:
+        x = x.unsqueeze(0)
+        y = y.unsqueeze(0)
+    
+    # Center per sample
+    vx = x - x.mean(dim=1, keepdim=True)
+    vy = y - y.mean(dim=1, keepdim=True)
+    
+    # Correlation per sample
+    numerator = (vx * vy).sum(dim=1)
+    denominator = torch.linalg.vector_norm(vx, dim=1) * torch.linalg.vector_norm(vy, dim=1) + 1e-8
+    
+    corr = numerator / denominator
+    
+    # Handle NaN (e.g., constant predictions)
+    corr = torch.nan_to_num(corr, nan=0.0)
+    
+    return corr.mean()
 
 def classification_error(preds: torch.Tensor, targets: torch.Tensor, iso_to_gene_index: torch.Tensor) -> float:
     """
@@ -62,11 +80,6 @@ def classification_error(preds: torch.Tensor, targets: torch.Tensor, iso_to_gene
     pred_top = top_iso_per_gene(preds)
     target_top = top_iso_per_gene(targets)
     return (pred_top != target_top).float().mean().item()
-
-
-
-    
-
 
 class EarlyStopping:
     def __init__(self, patience: int = 5, min_delta: float = 0.0, mode: str = "min"):

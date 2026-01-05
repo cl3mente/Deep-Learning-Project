@@ -8,6 +8,7 @@ from sklearn.isotonic import spearmanr
 import torch
 from torch import nn
 from torch.utils.data import DataLoader
+from torchmetrics.regression import PearsonCorrCoef
 from tqdm import tqdm
 import time
 
@@ -71,7 +72,7 @@ def train_LSTM(
 
         micro_step = 0
         running_loss = 0.0
-        running_corr = 0.0
+        running_corr = PearsonCorrCoef().to(device)
         running_class_err = 0.0
         total = 0
 
@@ -100,7 +101,8 @@ def train_LSTM(
             # Accumulate metrics
             batch_size = inputs.size(0)
             running_loss += loss.item() * batch_size * gradient_accumulation_steps
-            running_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
+            # running_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
+            running_corr.update(outputs.flatten(), targets.flatten())
             if iso_to_gene_index is not None:
                 running_class_err += classification_error(outputs, targets, iso_to_gene_index) * batch_size
             total += batch_size
@@ -112,13 +114,15 @@ def train_LSTM(
             optimizer.zero_grad(set_to_none=True)
 
         train_loss = running_loss / total
-        train_corr = running_corr / total
+        # train_corr = running_corr / total
+        train_corr = running_corr.compute().item()
+        running_corr.reset()
         train_class_err = running_class_err / total
 
         # VALIDATION
         model.eval()
         val_loss = 0.0
-        val_corr = 0.0
+        val_corr = PearsonCorrCoef().to(device)
         val_class_err = 0.0
         val_total = 0
         
@@ -133,13 +137,15 @@ def train_LSTM(
                 
                 batch_size = inputs.size(0)
                 val_loss += loss.item() * batch_size
-                val_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
+                # val_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
+                val_corr.update(outputs.flatten(), targets.flatten())
                 if iso_to_gene_index is not None:
                     val_class_err += classification_error(outputs, targets, iso_to_gene_index) * batch_size
                 val_total += batch_size
 
         val_loss /= max(1, val_total)
-        val_corr /= max(1, val_total)
+        val_corr = val_corr.compute().item()
+        val_corr.reset()
         val_class_err /= max(1, val_total)
 
         # Save history
@@ -310,7 +316,6 @@ def train_transformer(
 
     return history
 
-
 def train_model(
     model: nn.Module,
     train_loader: DataLoader,
@@ -358,7 +363,8 @@ def train_model(
 
             batch_size = inputs.size(0)
             running_loss += loss.item() * batch_size
-            running_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
+            running_corr += pearson_corr(outputs, targets).item() * batch_size
+            # running_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
 
             if iso_to_gene_index is not None:
                 iso_to_gene_index = torch.from_numpy(iso_to_gene_index)
@@ -374,7 +380,7 @@ def train_model(
         model.eval()
 
         val_loss = 0.0
-        val_corr = 0.0
+        val_running_corr = 0.0
         val_class_err = 0.0
         val_total = 0
         preds_list, targets_list = [], []
@@ -388,7 +394,7 @@ def train_model(
                     loss = loss_fn(outputs, targets)
                 batch_size = inputs.size(0)
                 val_loss += loss.item() * batch_size
-                val_corr += pearson_corr(outputs.flatten(), targets.flatten()).item() * batch_size
+                val_running_corr += pearson_corr(outputs, targets).item() * batch_size
                 if iso_to_gene_index is not None:
                     val_class_err += classification_error(outputs, targets, iso_to_gene_index) * batch_size
                 val_total += batch_size
@@ -396,9 +402,9 @@ def train_model(
                 targets_list.append(targets.cpu())
 
 
-        val_loss /= max(1, val_total)
-        val_corr /= max(1, val_total)
-        val_class_err /= max(1, val_total)
+        val_loss /= val_total
+        val_corr = val_running_corr / val_total
+        val_class_err /= val_total
 
         preds = torch.cat(preds_list)
         targets = torch.cat(targets_list)
@@ -412,18 +418,6 @@ def train_model(
         history["val_preds"] = preds
         history["val_targets"] = targets
 
-        # rmse = torch.sqrt(torch.mean((preds - targets) ** 2)) # RMSE is fine on logged data
-        # corr_logged = pearson_corr(preds, targets) # might be problematic
-        # corr_unlogged = pearson_corr(preds_unlogged, targets_unlogged) # Calculate Pearson on unlogged data
-        # spearman_corr, _ = spearmanr(preds_unlogged.cpu().numpy(), targets_unlogged.cpu().numpy())
-        # r2_correlation = r2_score(targets.cpu().numpy(), preds.cpu().numpy())
-        
-        # print(f"MLP Validation RMSE: {rmse:.4f}")
-        # print(f"MLP Validation Pearson (logged): {corr_logged:.4f}")
-        # print(f"MLP Validation Pearson (unlogged): {corr_unlogged:.4f}")
-        # print(f"MLP Validation Spearman (unlogged): {spearman_corr:.4f}")
-        # print(f"MLP Validation R2 Correlation: {r2_correlation:.4f}")
-
         if scheduler is not None:
             if hasattr(scheduler, "step") and "metrics" in scheduler.step.__code__.co_varnames:
                 scheduler.step(val_loss)
@@ -432,21 +426,6 @@ def train_model(
 
         print(f"Epoch {epoch+1:03d} | train_loss={train_loss:.4f} val_loss={val_loss:.4f} train_corr={train_corr:.4f} val_corr={val_corr:.4f} train_err={train_class_err:.4f} val_err={val_class_err:.4f}")
         
-        if mlflow.active_run():
-            mlflow.log_metrics({
-                "train_loss": train_loss,
-                "val_loss": val_loss,
-                "train_corr": train_corr,
-                "val_corr": val_corr,
-                "train_class_err": train_class_err,
-                "val_class_err": val_class_err,
-                # "Validation_RMSE": rmse.item(), 
-                # "Validation_Pearson_unlogged": corr_unlogged.item(), 
-                # "Validation_Pearson_logged": corr_logged.item(),
-                # "Validation_Spearman_unlogged": spearman_corr,
-                # "Validation_R2_Correlation": r2_correlation
-            }, step=epoch)
-
         if early_stopper and early_stopper(val_loss):
             print(f"Early stopping at epoch {epoch+1}")
             break
